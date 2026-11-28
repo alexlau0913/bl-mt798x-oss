@@ -1,0 +1,116 @@
+# RAX3000M (SPI-NAND) · FIT/ITB 路线 · 三布局 U-Boot（128M / 256M / 512M）
+#
+# 放置路径：.github/workflows/build-3layout.yml
+# 配套文件（必须一起放进仓库）：
+#   uboot-mtk-20220606/arch/arm/dts/mt7981-cmcc-rax3000m.dts                     ← 含 /mtd-layout 三套布局
+#   uboot-mtk-20220606/configs/mt7981_cmcc_rax3000m_multi_layout_defconfig       ← 新增
+#
+# 与现役 FIP 保持一致：U-Boot 2022.07-rc3（uboot-mtk-20220606） + BL31 v2.10.0（atf-20240117）
+name: Build RAX3000M U-Boot (3 layouts)
+
+on:
+  workflow_dispatch:
+    inputs:
+      make_release:
+        description: '编译完成后发布 GitHub Release（true/false）'
+        required: true
+        default: 'true'
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install dependencies
+        env:
+          DEBIAN_FRONTEND: noninteractive
+        run: |
+          sudo -E apt-get -qq update
+          sudo -E apt-get -qq install -y gcc-aarch64-linux-gnu build-essential flex bison libssl-dev device-tree-compiler qemu-user-static
+
+      - name: 自检（三套布局 + defconfig）
+        run: |
+          set -e
+          D=uboot-mtk-20220606
+          for s in "116736k(ubi)" "256512k(ubi)" "518656k(ubi)"; do
+            grep -qF "$s" "$D/arch/arm/dts/mt7981-cmcc-rax3000m.dts" \
+              || { echo "ERROR: DTS 里缺少布局 $s"; exit 1; }
+          done
+          grep -q 'CONFIG_MEDIATEK_MULTI_MTD_LAYOUT=y' "$D/configs/mt7981_cmcc_rax3000m_multi_layout_defconfig" \
+            || { echo "ERROR: defconfig 未开 MULTI_MTD_LAYOUT"; exit 1; }
+          grep -q 'CONFIG_CMD_SHOW_MTD_LAYOUT=y' "$D/configs/mt7981_cmcc_rax3000m_multi_layout_defconfig" \
+            || { echo "ERROR: defconfig 未开 CMD_SHOW_MTD_LAYOUT"; exit 1; }
+          echo "===== 布局表 ====="
+          grep -n -A4 'layout@' "$D/arch/arm/dts/mt7981-cmcc-rax3000m.dts"
+
+      - name: 固定 U-Boot 版本为 uboot-mtk-20220606
+        run: |
+          sed -i 's|^#\?UBOOT_DIR=uboot-mtk-20220606|UBOOT_DIR=uboot-mtk-20220606|' build.sh
+          sed -i 's|^UBOOT_DIR=uboot-mtk-20230718.*|UBOOT_DIR=uboot-mtk-20220606|' build.sh
+          grep -nE '^(#)?(UBOOT_DIR|ATF_DIR)=' build.sh
+
+      - name: Build BL2 + FIP (mt7981 / cmcc_rax3000m / multi-layout)
+        env:
+          SOC: mt7981
+          BOARD: cmcc_rax3000m
+          MULTI_LAYOUT: '1'
+        run: |
+          ./build.sh 2>&1 | tee build.log
+          mkdir -p output
+          cp -f build.log output/
+          sha256sum output/* > output/sha256sums
+          ls -l output/
+
+      - name: 校验 FIP 内确实包含三套布局
+        run: |
+          set -e
+          FIP=$(ls output/*fip*.bin | head -1)
+          echo "FIP = $FIP"
+          for s in "116736k(ubi)" "256512k(ubi)" "518656k(ubi)"; do
+            strings -n 4 "$FIP" | grep -qF "$s" \
+              || { echo "ERROR: FIP 里找不到 $s"; exit 1; }
+          done
+          echo "OK: 三套布局都在 FIP 里"
+          ls -l output/*bl2*.bin 2>/dev/null || echo "（本次未产出 bl2，属正常）"
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: rax3000m-uboot-3layout
+          path: output/*
+          retention-days: 90
+
+      - name: Publish release
+        if: ${{ github.event.inputs.make_release == 'true' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -e
+          TAG="rax3000m-uboot-3layout-$(date -u +%Y%m%d-%H%M)"
+          FIP=$(basename "$(ls output/*fip*.bin | head -1)")
+          {
+            echo "## RAX3000M NAND · FIT 路线 · 三布局 U-Boot"
+            echo
+            echo "| 布局 | ubi 分区 | 适用"
+            echo "|------|----------|------"
+            echo "| \`114m\`   | 114MB  | 原厂 128M"
+            echo "| \`default\` | 250.5MB | 256M 硬改"
+            echo "| \`512m\`   | 506.5MB | 512M 硬改（DTS ubi = 0x1FA80000）|"
+            echo
+            echo "产物：\`$FIP\`（BL31+U-Boot，写 FIP 分区）"
+            echo
+            echo "### 用法"
+            echo "1. 备份 factory：\`nanddump -f factory.bin /dev/mtd2\`"
+            echo "2. U-Boot Web 页上传本 FIP → 自动重启进新 U-Boot"
+            echo "3. 进 Web (192.168.1.1)，在 **Choose mtd layout** 下拉框选 \`512m\`"
+            echo "4. 上传与之匹配的固件 \`.itb\`（固件 DTS 的 ubi 必须是 0x580000/0x1FA80000）"
+            echo
+            echo "> 切布局会重建 ubi，配置与插件全部丢失。"
+          } > NOTES.md
+          cat NOTES.md
+          gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --title "$TAG" --notes-file NOTES.md output/*
