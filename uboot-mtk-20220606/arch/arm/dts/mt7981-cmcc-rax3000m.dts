@@ -1,15 +1,18 @@
 // SPDX-License-Identifier: GPL-2.0
 //
-// RAX3000M (SPI-NAND) U-Boot 板级 DTS —— 三布局版
+// RAX3000M (SPI-NAND) U-Boot 板级 DTS —— 三布局版（512M 为默认）
 // 放置路径：uboot-mtk-20220606/arch/arm/dts/mt7981-cmcc-rax3000m.dts
 //
-// 相对官方 fit-example 版本，唯一改动是新增 /mtd-layout 节点（三套分区方案）。
-// 布局由 U-Boot 环境变量 mtd_layout_label 选择（默认 default），
-// Web failsafe 页面会自动把三套布局列成下拉框。
+// 相对官方 fit-example 版本，唯一改动是新增 /mtd-layout 节点（多套分区方案）。
+// 布局由 U-Boot 环境变量 mtd_layout_label 选择；读不到时回落到 "default"。
 //
-//   128M 原厂  -> 选 "114m"
-//   256M 硬改  -> 选 "default"
-//   512M 硬改  -> 选 "512m"
+//   512M 硬改  -> "default"（同时提供 "512m" 别名）
+//   256M 硬改  -> "256m"
+//   128M 原厂  -> "114m"
+//
+// 注意：这里故意把 512M 命名为 default。因为 mtd_layout_label 存在 ubootenv
+// 这个 UBI 卷里，当实际 UBI 已经是 511MB 而 U-Boot 按 256M 视图 attach 时会失败，
+// 环境变量就读不到，只能回落 default —— 所以 default 必须就是 512M。
 
 /dts-v1/;
 #include "mt7981.dtsi"
@@ -37,25 +40,33 @@
 	};
 
 	mtd-layout {
-		/* 256M 硬改机：5632k 固定分区 + 256512k(250.5MB) ubi = 256M */
+		/* ★ 512M 硬改机（默认）：5632k 固定分区 + 518656k(506.5MB) ubi = 512M
+		 *   label 叫 default，这样即使环境变量读不到也会走 512M */
 		layout@0 {
 			label = "default";
+			mtdids = "spi-nand0=spi-nand0";
+			mtdparts = "spi-nand0:1024k(bl2),512k(u-boot-env),2048k(factory),2048k(fip),518656k(ubi)";
+		};
+
+		/* 512M 别名：兼容环境变量里已经存成 "512m" 的情况 */
+		layout@1 {
+			label = "512m";
+			mtdids = "spi-nand0=spi-nand0";
+			mtdparts = "spi-nand0:1024k(bl2),512k(u-boot-env),2048k(factory),2048k(fip),518656k(ubi)";
+		};
+
+		/* 256M 硬改机：5632k 固定分区 + 256512k(250.5MB) ubi = 256M */
+		layout@2 {
+			label = "256m";
 			mtdids = "spi-nand0=spi-nand0";
 			mtdparts = "spi-nand0:1024k(bl2),512k(u-boot-env),2048k(factory),2048k(fip),256512k(ubi)";
 		};
 
 		/* 原厂 128M：5632k 固定分区 + 116736k(114MB) ubi */
-		layout@1 {
+		layout@3 {
 			label = "114m";
 			mtdids = "spi-nand0=spi-nand0";
 			mtdparts = "spi-nand0:1024k(bl2),512k(u-boot-env),2048k(factory),2048k(fip),116736k(ubi)";
-		};
-
-		/* 512M 硬改机：5632k 固定分区 + 518656k(506.5MB) ubi = 512M */
-		layout@2 {
-			label = "512m";
-			mtdids = "spi-nand0=spi-nand0";
-			mtdparts = "spi-nand0:1024k(bl2),512k(u-boot-env),2048k(factory),2048k(fip),518656k(ubi)";
 		};
 	};
 
