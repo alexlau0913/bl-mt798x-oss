@@ -1,4 +1,15 @@
 // SPDX-License-Identifier: GPL-2.0
+//
+// RAX3000M (SPI-NAND) U-Boot 板级 DTS —— 三布局版
+// 放置路径：uboot-mtk-20220606/arch/arm/dts/mt7981-cmcc-rax3000m.dts
+//
+// 相对官方 fit-example 版本，唯一改动是新增 /mtd-layout 节点（三套分区方案）。
+// 布局由 U-Boot 环境变量 mtd_layout_label 选择（默认 default），
+// Web failsafe 页面会自动把三套布局列成下拉框。
+//
+//   128M 原厂  -> 选 "114m"
+//   256M 硬改  -> 选 "default"
+//   512M 硬改  -> 选 "512m"
 
 /dts-v1/;
 #include "mt7981.dtsi"
@@ -19,6 +30,33 @@
 		bootcmd = "mtkboardboot";
 		blink_led = "blue:system";
 		system_led = "green:system";
+
+		environment {
+			bootconf = "config-1#mt7981b-cmcc-rax3000m-nand";
+		};
+	};
+
+	mtd-layout {
+		/* 256M 硬改机：5632k 固定分区 + 256512k(250.5MB) ubi = 256M */
+		layout@0 {
+			label = "default";
+			mtdids = "spi-nand0=spi-nand0";
+			mtdparts = "spi-nand0:1024k(bl2),512k(u-boot-env),2048k(factory),2048k(fip),256512k(ubi)";
+		};
+
+		/* 原厂 128M：5632k 固定分区 + 116736k(114MB) ubi */
+		layout@1 {
+			label = "114m";
+			mtdids = "spi-nand0=spi-nand0";
+			mtdparts = "spi-nand0:1024k(bl2),512k(u-boot-env),2048k(factory),2048k(fip),116736k(ubi)";
+		};
+
+		/* 512M 硬改机：5632k 固定分区 + 518656k(506.5MB) ubi = 512M */
+		layout@2 {
+			label = "512m";
+			mtdids = "spi-nand0=spi-nand0";
+			mtdparts = "spi-nand0:1024k(bl2),512k(u-boot-env),2048k(factory),2048k(fip),518656k(ubi)";
+		};
 	};
 
 	gpio-keys {
