@@ -1,11 +1,11 @@
 # RAX3000M (SPI-NAND) · FIT/ITB 路线 · 三布局 U-Boot（128M / 256M / 512M）
 #
 # 放置路径：.github/workflows/build-3layout.yml
-# 配套文件（必须一起放进仓库）：
-#   uboot-mtk-20220606/arch/arm/dts/mt7981-cmcc-rax3000m.dts                     ← 含 /mtd-layout 三套布局
-#   uboot-mtk-20220606/configs/mt7981_cmcc_rax3000m_multi_layout_defconfig       ← 新增
+# 前置条件（必须放在 fork 的 ReddotCleaner/bl-mt798x-oss 仓库里）：
+#   uboot-mtk-20220606/arch/arm/dts/mt7981-cmcc-rax3000m.dts                 ← 含 /mtd-layout 三套布局
+#   uboot-mtk-20220606/configs/mt7981_cmcc_rax3000m_multi_layout_defconfig   ← 新增
 #
-# 与现役 FIP 保持一致：U-Boot 2022.07-rc3（uboot-mtk-20220606） + BL31 v2.10.0（atf-20240117）
+# 与现役 FIP 一致：U-Boot 2022.07-rc3（uboot-mtk-20220606） + BL31 v2.10.0（atf-20240117）
 name: Build RAX3000M U-Boot (3 layouts)
 
 on:
@@ -21,35 +21,47 @@ permissions:
 
 jobs:
   build:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-22.04
     steps:
       - name: Checkout
         uses: actions/checkout@v4
 
-      - name: Install dependencies
-        env:
-          DEBIAN_FRONTEND: noninteractive
+      # ---- 第一步就把环境打印出来，失败时一眼看出是仓库不对还是文件没放对 ----
+      - name: 环境检查
         run: |
-          sudo -E apt-get -qq update
-          sudo -E apt-get -qq install -y gcc-aarch64-linux-gnu build-essential flex bison libssl-dev device-tree-compiler qemu-user-static
+          set -x
+          pwd
+          git log -1 --oneline || true
+          echo "--- 顶层目录 ---"
+          ls -la
+          echo "--- 关键文件 ---"
+          ls -la uboot-mtk-20220606/arch/arm/dts/mt7981-cmcc-rax3000m.dts || true
+          ls -la uboot-mtk-20220606/configs/mt7981_cmcc_rax3000m_multi_layout_defconfig || true
+          ls -la build.sh || true
+          echo "--- build.sh 关键变量 ---"
+          grep -nE '^(#)?(UBOOT_DIR|ATF_DIR)=' build.sh || true
+
+      - name: 安装编译依赖
+        run: |
+          set -eux
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            gcc-aarch64-linux-gnu build-essential flex bison libssl-dev \
+            device-tree-compiler
 
       - name: 自检（三套布局 + defconfig）
         run: |
-          set -e
+          set -eux
           D=uboot-mtk-20220606
           for s in "116736k(ubi)" "256512k(ubi)" "518656k(ubi)"; do
-            grep -qF "$s" "$D/arch/arm/dts/mt7981-cmcc-rax3000m.dts" \
-              || { echo "ERROR: DTS 里缺少布局 $s"; exit 1; }
+            grep -nF "$s" "$D/arch/arm/dts/mt7981-cmcc-rax3000m.dts"
           done
-          grep -q 'CONFIG_MEDIATEK_MULTI_MTD_LAYOUT=y' "$D/configs/mt7981_cmcc_rax3000m_multi_layout_defconfig" \
-            || { echo "ERROR: defconfig 未开 MULTI_MTD_LAYOUT"; exit 1; }
-          grep -q 'CONFIG_CMD_SHOW_MTD_LAYOUT=y' "$D/configs/mt7981_cmcc_rax3000m_multi_layout_defconfig" \
-            || { echo "ERROR: defconfig 未开 CMD_SHOW_MTD_LAYOUT"; exit 1; }
-          echo "===== 布局表 ====="
-          grep -n -A4 'layout@' "$D/arch/arm/dts/mt7981-cmcc-rax3000m.dts"
+          grep -n 'CONFIG_MEDIATEK_MULTI_MTD_LAYOUT=y' "$D/configs/mt7981_cmcc_rax3000m_multi_layout_defconfig"
+          grep -n 'CONFIG_CMD_SHOW_MTD_LAYOUT=y' "$D/configs/mt7981_cmcc_rax3000m_multi_layout_defconfig"
 
       - name: 固定 U-Boot 版本为 uboot-mtk-20220606
         run: |
+          set -eux
           sed -i 's|^#\?UBOOT_DIR=uboot-mtk-20220606|UBOOT_DIR=uboot-mtk-20220606|' build.sh
           sed -i 's|^UBOOT_DIR=uboot-mtk-20230718.*|UBOOT_DIR=uboot-mtk-20220606|' build.sh
           grep -nE '^(#)?(UBOOT_DIR|ATF_DIR)=' build.sh
@@ -60,6 +72,7 @@ jobs:
           BOARD: cmcc_rax3000m
           MULTI_LAYOUT: '1'
         run: |
+          set -euxo pipefail
           ./build.sh 2>&1 | tee build.log
           mkdir -p output
           cp -f build.log output/
@@ -68,14 +81,13 @@ jobs:
 
       - name: 校验 FIP 内确实包含三套布局
         run: |
-          set -e
+          set -eux
           FIP=$(ls output/*fip*.bin | head -1)
           echo "FIP = $FIP"
           for s in "116736k(ubi)" "256512k(ubi)" "518656k(ubi)"; do
-            strings -n 4 "$FIP" | grep -qF "$s" \
-              || { echo "ERROR: FIP 里找不到 $s"; exit 1; }
+            strings -n 4 "$FIP" | grep -qF "$s"
+            echo "OK: $s"
           done
-          echo "OK: 三套布局都在 FIP 里"
           ls -l output/*bl2*.bin 2>/dev/null || echo "（本次未产出 bl2，属正常）"
 
       - name: Upload artifact
@@ -90,7 +102,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          set -e
+          set -eux
           TAG="rax3000m-uboot-3layout-$(date -u +%Y%m%d-%H%M)"
           FIP=$(basename "$(ls output/*fip*.bin | head -1)")
           {
@@ -106,9 +118,9 @@ jobs:
             echo
             echo "### 用法"
             echo "1. 备份 factory：\`nanddump -f factory.bin /dev/mtd2\`"
-            echo "2. U-Boot Web 页上传本 FIP → 自动重启进新 U-Boot"
+            echo "2. U-Boot Web 页上传本 FIP → 重启进新 U-Boot"
             echo "3. 进 Web (192.168.1.1)，在 **Choose mtd layout** 下拉框选 \`512m\`"
-            echo "4. 上传与之匹配的固件 \`.itb\`（固件 DTS 的 ubi 必须是 0x580000/0x1FA80000）"
+            echo "4. 上传与 512m 匹配的固件 \`.itb\`（固件 DTS ubi = 0x580000/0x1FA80000）"
             echo
             echo "> 切布局会重建 ubi，配置与插件全部丢失。"
           } > NOTES.md
